@@ -117,14 +117,17 @@
         Descargar documento anonimizado
       </button>
       <button id="btn-map" class="btn">Descargar tabla de correspondencias</button>
+      <button id="btn-force" class="btn" hidden>Descargar de todos modos</button>
       <button id="btn-reset" class="btn ghost">Empezar con otro archivo</button>
     </div>
+    <div id="report" class="report" hidden aria-live="polite"></div>
     <p class="muted small">La tabla de correspondencias contiene los datos reales: guárdela en lugar seguro y no la comparta con el documento anonimizado.</p>
   </section>
 
   <section class="card info">
     <h2>Privacidad</h2>
     <ul>
+      <li>Al descargar, la aplicación <strong>relee el documento generado</strong>: comprueba párrafo a párrafo que ninguna frase se ha truncado respecto al original y hace una segunda búsqueda de datos personales en todo el archivo (incluidos textos alternativos, gráficos y metadatos); lo que encuentre se anonimiza automáticamente.</li>
       <li>Todo el proceso se realiza en su navegador. El documento <strong>nunca se envía</strong> a ningún servidor.</li>
       <li>La página tiene bloqueada por su política de seguridad cualquier conexión de red. Puede comprobarlo desconectando el equipo de Internet: funciona igual.</li>
       <li>Puede guardar este archivo HTML y abrirlo directamente desde su disco, sin conexión.</li>

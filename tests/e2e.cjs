@@ -23,7 +23,9 @@ const fs = require('fs');
     if (err) { console.log(f, 'ERROR:', err); continue; }
     const ents = await page.$$eval('.ent', (rows) => rows.map((r) => r.querySelector('.orig').firstChild.textContent + ' => ' + r.querySelector('.rep').value));
     console.log('\n=== ' + f + ' (' + ents.length + ' datos)\n  ' + ents.join('\n  '));
-    const [dl] = await Promise.all([page.waitForEvent('download'), page.click('#btn-download')]);
+    const [dl] = await Promise.all([page.waitForEvent('download', { timeout: 60000 }), page.click('#btn-download')]);
+    await page.waitForSelector('#report:not([hidden])');
+    console.log('  INFORME: ' + (await page.$eval('#report', (e) => e.innerText)).replace(/\n+/g, '\n  '));
     const dest = path.join(out, dl.suggestedFilename());
     await dl.saveAs(dest);
     console.log('  -> ' + dest);

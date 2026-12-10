@@ -9,13 +9,13 @@
 
   if (window.pdfjsLib) window.pdfjsLib.GlobalWorkerOptions.workerSrc = 'about:blank';
 
-  const state = {
+  const state = (window.__anonState = {
     doc: null,
     entities: [],
     overrides: new Map(), // clave -> {enabled, replacement}
     manual: [], // [{text, type}]
     view: 'orig',
-  };
+  });
   const keyOf = (e) => e.type + '|' + e.text.toLowerCase();
 
   // ------------------------------------------------------------ opciones
@@ -134,7 +134,7 @@
           <input type="checkbox" ${e.enabled ? 'checked' : ''} aria-label="Sustituir ${esc(e.text)}">
           <div class="orig" title="Ver en el documento">${esc(e.text)}<span class="cnt">×${e.count || 0}</span></div>
           <input class="rep" value="${esc(e.replacement)}" aria-label="Sustituto de ${esc(e.text)}">
-          ${e.type === 'manual' ? '<button class="del" type="button">quitar</button>' : ''}
+          ${e.meta && e.meta.residual ? '<span class="badge">2.ª pasada</span>' : ''}${e.type === 'manual' || (e.meta && e.meta.extra) ? '<button class="del" type="button">quitar</button>' : ''}
         </div>`;
       }
     }
@@ -275,19 +275,111 @@
   }
   const baseName = () => state.doc.name.replace(/\.[^.]+$/, '');
 
+  // Genera el documento, lo VERIFICA releyendo el archivo resultante y, si la segunda
+  // pasada encuentra datos personales, los anonimiza y vuelve a generar (hasta 3 rondas).
+  const MAX_ROUNDS = 3;
+  let pending = null; // resultado retenido cuando la verificación detecta problemas de integridad
+
+  async function generateVerified() {
+    const opts = { metadata: $('#opt-meta').checked, images: $('#opt-images').checked, deepParts: new Set() };
+    const style = $('input[name="style"]:checked').value;
+    const added = [];
+    let out, report, round = 0;
+    while (true) {
+      round++;
+      busy(true, round === 1 ? 'Generando el documento anonimizado…' : `Segunda pasada: anonimizando datos encontrados (ronda ${round})…`);
+      const active = state.entities.filter((e) => e.enabled && e.replacement !== e.text);
+      out = await state.doc.build(active, opts);
+      busy(true, 'Verificando el documento resultante…');
+      report = await state.doc.verify(out.blob, active, {
+        categories: options().categories,
+        metadata: opts.metadata,
+        disabled: state.entities.filter((e) => !e.enabled),
+      });
+      const newParts = [...report.leakParts].filter((p) => !opts.deepParts.has(p));
+      if ((!report.residuals.length && !newParts.length) || round >= MAX_ROUNDS) break;
+      const used = new Set(state.entities.map((e) => A.norm(e.replacement)));
+      for (const r of report.residuals) {
+        const replacement = A.uniqueFake(r.type, r.text, used, style, r.meta);
+        used.add(A.norm(replacement));
+        if (!state.manual.some((m) => m.text === r.text)) state.manual.push({ text: r.text, type: r.type, replacement, residual: true });
+        added.push({ ...r, replacement });
+      }
+      newParts.forEach((p) => opts.deepParts.add(p));
+      analyze();
+    }
+    report.rounds = round;
+    report.added = added;
+    return { out, report };
+  }
+
+  const partLabel = (p) => {
+    if (/^word\/document\.xml$|^content\.xml$/.test(p)) return 'cuerpo del documento (incl. textos alternativos de imágenes)';
+    if (/header|footer|styles\.xml/.test(p)) return 'encabezados / pies de página';
+    if (/docProps|meta\.xml/.test(p)) return 'metadatos';
+    if (/comment/i.test(p)) return 'comentarios';
+    if (/chart/.test(p)) return 'gráficos';
+    if (/diagram/.test(p)) return 'diagramas (SmartArt)';
+    if (/\.rels$/.test(p)) return 'hipervínculos';
+    return p;
+  };
+  const partsLabel = (ps) => [...new Set(ps.map(partLabel))].join(', ');
+  function renderReport(report) {
+    const box = $('#report');
+    const ok = (b) => `<span class="st ${b ? 'ok' : 'bad'}">${b ? '✓' : '⚠'}</span>`;
+    const cut = (s, n = 160) => esc(s.length > n ? s.slice(0, n) + '…' : s);
+    const integrityOk = !report.truncations.length && !report.structure.length && !report.corrupt.length;
+    const left = report.residuals.length + report.leaks.length;
+    let h = `<h3>Informe de verificación del documento generado</h3><ul class="checks">`;
+    h += `<li>${ok(integrityOk)} <strong>Integridad del texto:</strong> ${report.paragraphs} párrafo${report.paragraphs === 1 ? '' : 's'} comparado${report.paragraphs === 1 ? '' : 's'} con el original. `;
+    h += integrityOk ? 'No se ha truncado ni perdido ninguna frase.' : 'Se han encontrado diferencias (ver abajo). <strong>El archivo no se ha descargado</strong>: revise las diferencias o pulse «Descargar de todos modos».';
+    h += '</li>';
+    h += `<li>${ok(!report.corrupt.length)} <strong>Estructura del archivo:</strong> ${report.corrupt.length ? 'partes dañadas: ' + esc(report.corrupt.join(', ')) : 'correcta, el documento se puede abrir.'}</li>`;
+    h += `<li>${ok(!left)} <strong>Segunda pasada de datos personales:</strong> `;
+    if (report.added.length) h += `${report.added.length === 1 ? 'se encontró 1 dato más, que se ha anonimizado' : `se encontraron ${report.added.length} datos más, que se han anonimizado`} automáticamente; `;
+    h += left ? `quedan ${left} posible(s) dato(s) sin sustituir.` : 'no queda ningún dato personal detectable.';
+    h += '</li></ul>';
+    if (report.added.length) {
+      h += '<details open><summary>Datos anonimizados en la segunda pasada</summary><table class="rtab"><tr><th>Tipo</th><th>Dato</th><th>Sustituto</th><th>Dónde</th></tr>';
+      for (const a of report.added) h += `<tr><td>${esc(A.CAT_LABEL[a.type] || a.type)}</td><td>${esc(a.text)}</td><td>${esc(a.replacement)}</td><td class="muted">${esc(partsLabel(a.parts))}</td></tr>`;
+      h += '</table></details>';
+    }
+    if (left) {
+      h += '<details open><summary>Datos que siguen presentes — revíselos</summary><ul>';
+      for (const l of report.leaks) h += `<li>«${esc(l.text)}» en ${esc(partLabel(l.part))}</li>`;
+      for (const r of report.residuals) h += `<li>«${esc(r.text)}» (${esc(A.CAT_LABEL[r.type] || r.type)}) en ${esc(partsLabel(r.parts))}</li>`;
+      h += '</ul></details>';
+    }
+    if (!integrityOk) {
+      h += '<details open><summary>Diferencias de integridad</summary><ul>';
+      for (const s of report.structure) h += `<li>${esc(s)}</li>`;
+      for (const t of report.truncations) h += `<li><strong>${esc(t.part)}, párrafo ${t.index}:</strong> ${esc(t.motivo)}${t.falta ? ` («${cut(t.falta, 80)}»)` : ''}<br><span class="muted">Original:</span> ${cut(t.original)}<br><span class="muted">Resultado:</span> ${cut(t.result)}</li>`;
+      h += '</ul></details>';
+    }
+    box.innerHTML = h;
+    box.className = 'report ' + (integrityOk && !left ? 'good' : 'warn');
+    box.hidden = false;
+    return integrityOk;
+  }
+
   $('#btn-download').addEventListener('click', async () => {
     const btn = $('#btn-download');
     btn.disabled = true;
-    busy(true, 'Generando el documento anonimizado…');
+    pending = null;
+    $('#btn-force').hidden = true;
     try {
-      const active = state.entities.filter((e) => e.enabled && e.replacement !== e.text);
-      const { blob, ext } = await state.doc.build(active, { metadata: $('#opt-meta').checked, images: $('#opt-images').checked });
-      save(blob, `${baseName()}_ANONIMIZADO.${ext}`);
+      const { out, report } = await generateVerified();
+      const integrityOk = renderReport(report);
+      const name = `${baseName()}_ANONIMIZADO.${out.ext}`;
+      if (integrityOk) save(out.blob, name);
+      else { pending = { blob: out.blob, name }; $('#btn-force').hidden = false; }
+      $('#report').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
     } catch (err) {
       console.error(err);
       showError('No se pudo generar el documento: ' + (err.message || err));
     } finally { btn.disabled = false; busy(false); }
   });
+  $('#btn-force').addEventListener('click', () => { if (pending) save(pending.blob, pending.name); });
 
   $('#btn-map').addEventListener('click', () => {
     const q = (s) => '"' + String(s).replace(/"/g, '""') + '"';
@@ -301,6 +393,7 @@
     state.doc = null; state.entities = [];
     $('#step-review').hidden = true;
     $('#preview').innerHTML = ''; $('#entities').innerHTML = '';
+    $('#report').hidden = true; $('#btn-force').hidden = true;
     $('#paste').value = '';
     window.scrollTo({ top: 0, behavior: 'smooth' });
   });

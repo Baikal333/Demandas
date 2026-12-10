@@ -45,6 +45,16 @@ Los `.doc`, `.xls`, `.rtf` antiguos hay que guardarlos antes como `.docx` / `.xl
 
 > La detección es automática y puede fallar. Revise siempre el resultado antes de compartirlo.
 
+### Verificación automática del resultado
+
+Al pulsar **Descargar**, la aplicación vuelve a leer el archivo que acaba de generar antes de entregarlo:
+
+1. **Integridad del texto.** Compara párrafo a párrafo (o celda a celda) el resultado con el original y comprueba que todo el texto que no era un dato personal sigue presente, completo y en el mismo orden. Si alguna frase se ha truncado o perdido, o cambia el número de párrafos, **no descarga el archivo** y muestra las diferencias (hay un botón «Descargar de todos modos»).
+2. **Estructura.** Comprueba que el archivo se puede abrir (XML bien formado).
+3. **Segunda pasada de datos personales.** Busca de nuevo datos personales en *todo* el contenido del archivo generado, incluidas zonas que no se ven en el texto: textos alternativos de imágenes, gráficos, SmartArt, comentarios, hipervínculos y metadatos. Si encuentra alguno, lo **anonimiza automáticamente** con un sustituto ficticio nuevo y vuelve a generar y verificar el documento (hasta 3 rondas). Los datos añadidos aparecen en la lista con la marca «2.ª pasada».
+
+El resultado se muestra en un **informe de verificación** debajo de los botones.
+
 ### Garantía de privacidad
 
 - No hay servidor: todo el código está dentro del HTML (incluido el lector de PDF, pdf.js de Mozilla, licencia Apache 2.0, en `vendor/pdfjs/`).

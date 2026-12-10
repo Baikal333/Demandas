@@ -23,6 +23,19 @@ t = d.add_table(rows=2, cols=2)
 t.cell(0,0).text = 'Demandada'; t.cell(0,1).text = 'Dña. Lucía Fernández Sanz (NIE X1234567L)'
 t.cell(1,0).text = 'Empresa'; t.cell(1,1).text = 'Construcciones Hermanos Ruiz, S.L. (CIF B12345674)'
 d.add_paragraph('El Sr. Pérez y la Sra. Fernández comparecieron.')
+# Párrafo largo partido en muchos fragmentos (riesgo de truncado)
+p = d.add_paragraph()
+for frag in ['SEGUNDO.- Que el día 3 de mayo, D. Juan Ant', 'onio Pérez Mar', 'tínez entregó a la Sra. Fern', 'ández la docu', 'mentación requerida, ', 'según consta en el documento número 4, ', 'sin que hasta la fecha se haya producido respuesta alguna.']:
+    p.add_run(frag)
+# Imagen cuyo texto alternativo contiene datos personales (uno de ellos no aparece en el texto)
+import io, struct, zlib
+def png():
+    raw = b'\x00\xff\xff\xff'
+    def ch(t, d): return struct.pack('>I', len(d)) + t + d + struct.pack('>I', zlib.crc32(t + d) & 0xffffffff)
+    return b'\x89PNG\r\n\x1a\n' + ch(b'IHDR', struct.pack('>IIBBBBB', 1, 1, 8, 2, 0, 0, 0)) + ch(b'IDAT', zlib.compress(raw)) + ch(b'IEND', b'')
+d.add_picture(io.BytesIO(png()))
+docpr = d.inline_shapes[0]._inline.docPr
+docpr.set('descr', 'Copia del DNI de D. Juan Antonio Pérez Martínez y de Dña. Rosa Navarro Gil, tel. 678 901 234')
 d.save(f'{out}/demanda.docx')
 
 wb = Workbook(); ws = wb.active

@@ -133,7 +133,7 @@
       valid: (v) => { const d = v.replace(/\D/g, '').replace(/^(0034|34)(?=\d{9}$)/, ''); return d.length === 9; },
     }),
     telefonoInt: regexFinder('telefono', /(?:\+|00)(?!34)\d{1,3}[\s.\-]?\(?\d{1,4}\)?(?:[\s.\-]?\d{2,4}){2,4}\b/g),
-    ip: regexFinder('ip', /\b(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)\b/g),
+    ip: regexFinder('ip', /(?<![\w.\/\-])(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)(?![\w$\-]|\.\w)/g),
     matricula: regexFinder('matricula', new RegExp(`${NB}(?:\\d{4}[ \\-]?[BCDFGHJKLMNPRSTVWXYZ]{3}|[A-Z]{1,2}[ \\-]?\\d{4}[ \\-]?[A-Z]{1,2})${NA}`, 'g'), {
       valid: (v) => !/^(?:[A-Z]{1,2})[ \-]?\d{4}[ \-]?(?:[A-Z]{1,2})$/.test(v) || /^(?:A|AB|AL|AV|B|BA|BI|BU|C|CA|CC|CE|CO|CR|CS|CU|GC|GE|GI|GR|GU|H|HU|IB|J|L|LE|LO|LU|M|MA|ML|MU|NA|O|OR|OU|P|PM|PO|S|SA|SE|SG|SO|SS|T|TE|TF|TO|V|VA|VI|Z|ZA)[ \-]?\d{4}/.test(v),
     }),
@@ -415,8 +415,9 @@
       ci++;
       addEntity('custom', c.text, {}, c.replacement || (opt.style === 'etiqueta' ? `[DATO ${ci}]` : `Dato Ficticio ${pick(GREEK, ci - 1)}`));
     }
-    for (const e of opt.extraEntities || []) addEntity(e.type || 'manual', e.text, {}, e.replacement);
+    for (const e of opt.extraEntities || []) if (e.replacement) addEntity(e.type || 'manual', e.text, { extra: true, residual: !!e.residual }, e.replacement);
     for (const f of chosen.sort((a, b) => a.start - b.start)) addEntity(f.type, f.text, f.meta);
+    for (const e of opt.extraEntities || []) if (!e.replacement) addEntity(e.type || 'manual', e.text, { extra: true, residual: !!e.residual });
 
     // Partes sueltas de nombres de persona (apellidos o nombres que aparecen solos).
     if (enabled('persona')) {
@@ -437,7 +438,7 @@
 
     const list = [...uniq.values()];
     for (const e of list) e.count = countMatches(text, [e]);
-    return list.filter((e) => e.count > 0 || e.type === 'custom' || e.type === 'manual');
+    return list.filter((e) => e.count > 0 || e.type === 'custom' || e.type === 'manual' || (e.meta && e.meta.extra));
   }
 
   // --------------------------------------------------- búsqueda y sustitución
@@ -525,5 +526,44 @@
     return out + text.slice(last);
   }
 
-  global.Anonimizador = { FINDERS, entityPatterns, analyze, findMatches, replaceText, adaptCase, CATEGORIES, CAT_LABEL, validDni, validNie, Faker };
+  // ------------------------------------------- reconocimiento de datos ficticios
+  const FAKE_VOCAB = new Set([...GIVEN_M, ...GIVEN_F, ...SURN.flatMap((x) => x.split(' ')), ...GREEK,
+    'empresa', 'ficticia', 'ficticio', 'calle', 'dato', 'persona', 'autor', 'entidad', 'sl', 'sa', 'slu', 'sau', 'coop', 'n', 'o', 'no',
+    'ii', 'iii', 'iv', 'v', 'vi', 'vii', 'viii', 'ix', 'x', 'fic', 's', 'l', 'u', 'a'].map(norm));
+  /** ¿El texto es (o está formado solo por) datos ficticios generados por la aplicación? */
+  function isFake(text) {
+    const t = String(text).trim();
+    if (!t) return true;
+    if (/^\[[^\]]+\]$/.test(t)) return true;
+    if (/@ejemplo\.invalid$/i.test(t) || /^192\.0\.2\.\d+$/.test(t) || /\/01\/1900$/.test(t) || /^\d{4} FIC$/i.test(t)) return true;
+    const digits = t.replace(/\D/g, '').replace(/^(0034|34)(?=000)/, '');
+    if (digits.length >= 4 && /^00/.test(digits) && digits.replace(/0/g, '').length <= 4) return true;
+    const toks = norm(t).split(/[\s,.;:()\-\/º°ª]+/).filter(Boolean);
+    return toks.length > 0 && toks.every((k) => FAKE_VOCAB.has(k) || /^0+\d{0,3}$/.test(k));
+  }
+
+  /** Genera un sustituto ficticio que no coincida con ninguno ya usado (normalizados en `used`). */
+  function uniqueFake(type, text, used, style, meta = {}) {
+    const has = (r) => used.has(norm(r));
+    if (type === 'persona') {
+      const toks = text.split(/\s+/).filter((t) => !PARTICLES.has(norm(t)) && !/^[A-ZÁÉÍÓÚÑ]\.$/.test(t));
+      for (let i = 0; i < 2000; i++) {
+        let r;
+        if (style === 'etiqueta') r = `[PERSONA ${i < 26 ? String.fromCharCode(65 + i) : 'A' + (i - 25)}]`;
+        else {
+          const female = meta.female ?? (toks[0] && SET_F.has(norm(toks[0])) && !SET_M.has(norm(toks[0])));
+          r = toks.length <= 1 ? pick(SURN, i) : [pick(female ? GIVEN_F : GIVEN_M, i), ...toks.slice(1).map((_, k) => pick(SURN, i + k + 1))].join(' ');
+        }
+        if (!has(r)) return r;
+      }
+    }
+    const f = new Faker(style);
+    for (let i = 0; i < 5000; i++) {
+      const r = style === 'etiqueta' ? f.label(type, text, meta) : f.make(type, text, meta);
+      if (!has(r)) return r;
+    }
+    return 'Dato Ficticio ' + (used.size + 1);
+  }
+
+  global.Anonimizador = { isFake, uniqueFake, norm, FINDERS, entityPatterns, analyze, findMatches, replaceText, adaptCase, CATEGORIES, CAT_LABEL, validDni, validNie, Faker };
 })(typeof window !== 'undefined' ? window : globalThis);

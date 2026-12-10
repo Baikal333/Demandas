@@ -34,8 +34,9 @@
       kind: 'texto', label: `Texto (${ext.toUpperCase()}, ${encoding})`, name: file.name, text, warnings: [],
       async build(entities) {
         const out = A.replaceText(text, entities);
-        return { blob: new Blob([bom ? '﻿' : '', out], { type: file.type || 'text/plain;charset=utf-8' }), ext };
+        return { blob: new Blob([bom ? '\ufeff' : '', out], { type: file.type || 'text/plain;charset=utf-8' }), ext };
       },
+      verify: (blob, entities, vopts) => verifyText(text, blob, entities, vopts),
     };
   }
 
@@ -43,26 +44,26 @@
   const PROFILES = {
     docx: {
       label: 'Documento de Word (DOCX)',
-      parts: /^word\/(document|header\d*|footer\d*|footnotes|endnotes|comments)\.xml$/,
-      para: new Set(['w:p']),
-      textTags: ['w:t', 'w:delText', 'w:instrText'],
+      parts: /^word\/(document|header\d*|footer\d*|footnotes|endnotes|comments|glossary\/document|diagrams\/data\d*|charts\/chart\d+)\.xml$/,
+      para: new Set(['w:p', 'a:p', 'c:pt']),
+      textTags: ['w:t', 'w:delText', 'w:instrText', 'a:t', 'c:v'],
       preserveSpace: true,
       media: /^word\/media\//,
     },
     xlsx: {
       label: 'Hoja de cálculo de Excel (XLSX)',
-      parts: /^xl\/(sharedStrings|worksheets\/sheet\d+|comments\d*|threadedComments\/threadedComment\d*)\.xml$/,
-      para: new Set(['si', 'is', 'text', 'tc:text']),
-      textTags: ['t', 'tc:text'],
+      parts: /^xl\/(sharedStrings|worksheets\/sheet\d+|comments\d*|threadedComments\/threadedComment\d*|charts\/chart\d+|drawings\/drawing\d+)\.xml$/,
+      para: new Set(['si', 'is', 'text', 'tc:text', 'a:p', 'c:pt']),
+      textTags: ['t', 'tc:text', 'a:t', 'c:v'],
       preserveSpace: true,
       numericCells: /^xl\/worksheets\/sheet\d+\.xml$/,
       media: /^xl\/media\//,
     },
     pptx: {
       label: 'Presentación de PowerPoint (PPTX)',
-      parts: /^ppt\/(slides\/slide\d+|notesSlides\/notesSlide\d+|comments\/comment\d*|comments\/modernComment[^/]*|diagrams\/data\d+)\.xml$/,
-      para: new Set(['a:p', 'p:text', 'p188:txBody']),
-      textTags: ['a:t', 'p:text'],
+      parts: /^ppt\/(slides\/slide\d+|notesSlides\/notesSlide\d+|comments\/comment\d*|comments\/modernComment[^/]*|diagrams\/data\d+|charts\/chart\d+)\.xml$/,
+      para: new Set(['a:p', 'p:text', 'p188:txBody', 'c:pt']),
+      textTags: ['a:t', 'p:text', 'c:v'],
       media: /^ppt\/media\//,
     },
     odt: {
@@ -256,7 +257,8 @@
           const isMeta = /^(docProps\/(core|app|custom)\.xml|meta\.xml|word\/people\.xml|ppt\/commentAuthors\.xml|ppt\/authors\.xml|xl\/persons\/person\.xml)$/.test(e.name);
           const isComments = /comment|people|person|authors/i.test(e.name) || isPart;
           const isRels = /\.rels$/.test(e.name);
-          if (isPart || (opts.metadata !== false && (isMeta || isComments)) || isRels) {
+          const deep = !!(opts.deepParts && opts.deepParts.has(e.name));
+          if (isPart || (opts.metadata !== false && (isMeta || isComments)) || isRels || deep) {
             let x;
             try { x = parseXml(e.data); } catch { continue; }
             if (isPart) for (const u of collectUnits(x.doc, profile, e.name)) stats.replaced += applyUnit(u, entities);
@@ -277,6 +279,7 @@
                 if (h) { const nh = A.replaceText(decodeURIComponentSafe(h), entities); if (nh !== decodeURIComponentSafe(h)) a.setAttribute('xlink:href', nh); }
               }
             }
+            if (deep) stats.deep = (stats.deep || 0) + deepClean(x.doc, entities, !isPart);
             e.data = serializeXml(x);
           }
           // Miniaturas de la primera página (muestran el contenido original).
@@ -290,6 +293,9 @@
           }
         }
         return { blob: await writeZip(fresh), ext, stats };
+      },
+      async verify(blob, entities, vopts = {}) {
+        return verifyZip(await readZip(buf), blob, profile, entities, vopts);
       },
     };
   }
@@ -339,6 +345,10 @@
         });
         return { blob: await makeDocx(paras), ext: 'docx' };
       },
+      async verify(blob, entities, vopts = {}) {
+        const orig = pages.flat().filter((l) => l.trim()).map((t) => ({ part: 'texto del PDF', text: t }));
+        return verifyGenerated(orig, blob, entities, vopts);
+      },
     };
   }
 
@@ -355,6 +365,218 @@
       'word/document.xml': `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>${body}<w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1417" w:right="1701" w:bottom="1417" w:left="1701" w:header="708" w:footer="708" w:gutter="0"/></w:sectPr></w:body></w:document>`,
     };
     return writeZip(Object.entries(files).map(([name, s]) => ({ name, method: 8, data: enc.encode(s) })));
+  }
+
+  // ------------------------------------------------------------ verificación
+  /*
+   * Tras generar el documento se vuelve a leer el ARCHIVO RESULTANTE y se comprueba:
+   *  1) Integridad: cada párrafo del resultado conserva, en orden y completo, todo el texto
+   *     original que no era un dato personal (detecta frases truncadas o perdidas).
+   *  2) XML bien formado (el documento se podrá abrir).
+   *  3) Segunda pasada: se busca de nuevo cualquier dato personal en TODO el contenido del
+   *     archivo (incluidas zonas ocultas: textos alternativos, gráficos, SmartArt, metadatos).
+   */
+  const PARA_LOCAL = new Set(['p', 'h', 'si', 'is', 'pt', 'txBody', 'text']);
+  const ATTR_TEXT = new Set(['descr', 'title', 'alt', 'tooltip']);
+  const local = (n) => n.replace(/^[^:]+:/, '');
+
+  /** Sustitución profunda: nodos de texto sueltos y atributos de texto visibles (texto alternativo…). */
+  function deepClean(doc, entities, textNodes) {
+    let n = 0;
+    if (textNodes) {
+      const w = doc.createTreeWalker(doc.documentElement, 4);
+      for (let t = w.nextNode(); t; t = w.nextNode()) {
+        const r = A.replaceText(t.nodeValue, entities);
+        if (r !== t.nodeValue) { t.nodeValue = r; n++; }
+      }
+    }
+    for (const el of doc.getElementsByTagName('*')) {
+      for (const at of [...el.attributes]) {
+        const ln = local(at.name);
+        const ok = ATTR_TEXT.has(ln) || (ln === 'name' && /^(docPr|cNvPr)$/.test(local(el.nodeName))) || (ln === 'val' && /^(alias|tag)$/.test(local(el.nodeName)));
+        if (!ok) continue;
+        const r = A.replaceText(at.value, entities);
+        if (r !== at.value) { el.setAttribute(at.name, r); n++; }
+      }
+    }
+    return n;
+  }
+
+  /** Unidades de texto (párrafos / celdas) de las partes principales, igual para original y resultado. */
+  function verifyUnits(entries, profile) {
+    const units = [];
+    for (const e of entries) {
+      if (!profile.parts.test(e.name)) continue;
+      let x;
+      try { x = parseXml(e.data); } catch { continue; }
+      units.push(...unitsOfDoc(e.name, x, profile));
+    }
+    return units;
+  }
+  function unitsOfDoc(name, x, profile) {
+    const units = [];
+    if (profile.numericCells && profile.numericCells.test(name)) {
+      for (const c of x.doc.getElementsByTagName('c')) {
+        if (c.getAttribute('t') === 's' || c.getElementsByTagName('f').length) continue;
+        const ts = c.getElementsByTagName('t');
+        const v = c.getElementsByTagName('v')[0];
+        const text = ts.length ? [...ts].map((t) => t.textContent).join('') : v ? v.textContent : '';
+        if (text) units.push({ part: name, text });
+      }
+      return units;
+    }
+    for (const u of collectUnits(x.doc, { ...profile, numericCells: null }, name)) units.push({ part: name, text: u.map((n) => n.get() || '').join('') });
+    return units;
+  }
+
+  /** Todo el texto legible de una parte XML (para la segunda pasada). */
+  function partLines(name, x, profile) {
+    const lines = [];
+    if (/\.rels$/.test(name)) {
+      for (const r of x.doc.getElementsByTagName('Relationship')) if (r.getAttribute('TargetMode') === 'External') lines.push(decodeURIComponentSafe(r.getAttribute('Target') || ''));
+      return lines;
+    }
+    if (profile && profile.parts.test(name)) {
+      for (const u of unitsOfDoc(name, x, profile)) lines.push(u.text);
+    } else {
+      const groups = new Map();
+      const w = x.doc.createTreeWalker(x.doc.documentElement, 4);
+      for (let t = w.nextNode(); t; t = w.nextNode()) {
+        if (!t.nodeValue.trim()) continue;
+        let k = t.parentNode;
+        for (let a = t.parentNode; a && a.nodeType === 1; a = a.parentNode) if (PARA_LOCAL.has(local(a.nodeName))) { k = a; break; }
+        if (!groups.has(k)) groups.set(k, []);
+        groups.get(k).push(t.nodeValue);
+      }
+      for (const g of groups.values()) lines.push(g.join(''));
+    }
+    for (const el of x.doc.getElementsByTagName('*')) {
+      for (const at of el.attributes) {
+        const ln = local(at.name);
+        if ((ATTR_TEXT.has(ln) || (ln === 'name' && /^(docPr|cNvPr)$/.test(local(el.nodeName)))) && at.value.trim()) lines.push(at.value);
+      }
+    }
+    return lines;
+  }
+
+  /** ¿Se conserva íntegro el texto no sustituido de un párrafo? Devuelve null si está bien. */
+  function checkUnit(orig, out, entities) {
+    if (orig === out) return null;
+    const ms = A.findMatches(orig, entities);
+    if (!ms.length) return { motivo: 'El párrafo ha cambiado sin que contuviera datos personales.' };
+    const frags = [];
+    let last = 0;
+    for (const m of ms) { frags.push(orig.slice(last, m.start)); last = m.end; }
+    frags.push(orig.slice(last));
+    let pos = 0;
+    for (let i = 0; i < frags.length; i++) {
+      const f = frags[i];
+      if (!f) continue;
+      const idx = out.indexOf(f, pos);
+      if (idx < 0 || (i === 0 && idx !== 0)) return { motivo: 'Falta texto del original', falta: f };
+      pos = idx + f.length;
+    }
+    const lastF = frags[frags.length - 1];
+    if (lastF && !out.endsWith(lastF)) return { motivo: 'El final del párrafo no coincide', falta: lastF };
+    return null;
+  }
+
+  function compareUnits(orig, out, entities, report) {
+    const byPart = (list) => {
+      const m = new Map();
+      for (const u of list) { if (!m.has(u.part)) m.set(u.part, []); m.get(u.part).push(u.text); }
+      return m;
+    };
+    const o = byPart(orig), r = byPart(out);
+    for (const [part, ou] of o) {
+      const ru = r.get(part) || [];
+      if (ou.length !== ru.length) report.structure.push(`${part}: el original tiene ${ou.length} párrafos y el resultado ${ru.length}.`);
+      const n = Math.min(ou.length, ru.length);
+      for (let i = 0; i < n; i++) {
+        report.paragraphs++;
+        report.chars += ou[i].length;
+        const bad = checkUnit(ou[i], ru[i], entities);
+        if (bad) report.truncations.push({ part, index: i + 1, original: ou[i], result: ru[i], ...bad });
+      }
+    }
+  }
+
+  const NUMERIC_LINE = /^[\d\s.,E+\-]+$/i;
+
+  /** Segunda pasada: datos originales que siguen presentes y datos personales nuevos sin sustituir. */
+  function residualScan(parts, entities, vopts, report) {
+    const reps = [...new Set(entities.map((e) => e.replacement).filter(Boolean))].map((r) => ({ type: 'custom', text: r, variants: new Set([r]), replacement: r, enabled: true }));
+    const disabled = new Set((vopts.disabled || []).map((e) => A.norm(e.text)));
+    const activeKeys = new Set(entities.map((e) => A.norm(e.text)));
+    const numericEnts = entities.filter((e) => NUMERIC_TYPES.has(e.type));
+    const found = new Map();
+    for (const { name, lines } of parts) {
+      // a) Datos ya conocidos que siguen en el archivo
+      for (const line of lines) {
+        if (!line || !line.trim()) continue;
+        for (const m of A.findMatches(line, NUMERIC_LINE.test(line) ? numericEnts : entities)) {
+          report.leaks.push({ part: name, text: m.match, entity: m.entity.text, type: m.entity.type });
+          report.leakParts.add(name);
+        }
+      }
+      // b) Datos personales nuevos que la primera pasada no detectó
+      const text = lines.filter((l) => l && l.trim()).join('\n');
+      if (!text) continue;
+      const repSpans = A.findMatches(text, reps);
+      const cands = A.analyze(text, { categories: vopts.categories || {}, style: 'ficticio', custom: [], extraEntities: [] });
+      for (const c of cands) {
+        if (c.meta && c.meta.part) continue;
+        const k = A.norm(c.text);
+        if (A.isFake(c.text) || disabled.has(k) || activeKeys.has(k)) continue;
+        const ms = A.findMatches(text, [{ ...c, enabled: true }]);
+        const real = ms.filter((m) => !repSpans.some((r) => m.start < r.end && m.end > r.start) && !A.isFake(m.match));
+        if (!real.length) continue;
+        const key = c.type + '|' + k;
+        if (!found.has(key)) found.set(key, { type: c.type, text: c.text, meta: c.meta || {}, parts: new Set() });
+        found.get(key).parts.add(name);
+      }
+    }
+    report.residuals = [...found.values()].map((r) => ({ ...r, parts: [...r.parts] }));
+    for (const r of report.residuals) r.parts.forEach((p) => report.leakParts.add(p));
+  }
+
+  function newReport() {
+    return { paragraphs: 0, chars: 0, truncations: [], structure: [], corrupt: [], leaks: [], residuals: [], leakParts: new Set() };
+  }
+
+  async function verifyZip(origEntries, blob, profile, entities, vopts) {
+    const report = newReport();
+    let outEntries;
+    try { outEntries = await readZip(await blob.arrayBuffer()); } catch (err) { report.corrupt.push('El archivo generado no se puede abrir: ' + err.message); return report; }
+    compareUnits(verifyUnits(origEntries, profile), verifyUnits(outEntries, profile), entities, report);
+    const parts = [];
+    for (const e of outEntries) {
+      if (!/\.(xml|rels)$/i.test(e.name) || e.name === '[Content_Types].xml') continue;
+      let x;
+      try { x = parseXml(e.data); } catch { report.corrupt.push(e.name); continue; }
+      if (vopts.metadata === false && /^(docProps\/|meta\.xml$)/.test(e.name)) continue;
+      parts.push({ name: e.name, lines: partLines(e.name, x, profile) });
+    }
+    residualScan(parts, entities, vopts, report);
+    return report;
+  }
+
+  async function verifyGenerated(origUnits, blob, entities, vopts) {
+    const report = newReport();
+    let outEntries;
+    try { outEntries = await readZip(await blob.arrayBuffer()); } catch (err) { report.corrupt.push('El archivo generado no se puede abrir: ' + err.message); return report; }
+    const outUnits = verifyUnits(outEntries, PROFILES.docx).filter((u) => u.text.trim()).map((u) => ({ part: 'texto del PDF', text: u.text }));
+    compareUnits(origUnits, outUnits, entities, report);
+    residualScan([{ name: 'word/document.xml', lines: outUnits.map((u) => u.text) }], entities, vopts, report);
+    return report;
+  }
+
+  async function verifyText(origText, blob, entities, vopts) {
+    const report = newReport();
+    const out = (await blob.text()).replace(/^﻿/, '');
+    compareUnits(origText.split('\n').map((t) => ({ part: 'texto', text: t })), out.split('\n').map((t) => ({ part: 'texto', text: t })), entities, report);
+    residualScan([{ name: 'texto', lines: out.split('\n') }], entities, vopts, report);
+    return report;
   }
 
   // ------------------------------------------------------------- despacho
@@ -375,8 +597,9 @@
     return {
       kind: 'texto', label: 'Texto pegado', name: 'texto.txt', text, warnings: [],
       async build(entities) { return { blob: new Blob([A.replaceText(text, entities)], { type: 'text/plain;charset=utf-8' }), ext: 'txt' }; },
+      verify: (blob, entities, vopts) => verifyText(text, blob, entities, vopts),
     };
   }
 
-  global.Formatos = { loadDocument, textDocument, SUPPORTED, makeDocx };
+  global.Formatos = { loadDocument, textDocument, SUPPORTED, makeDocx, checkUnit };
 })(typeof window !== 'undefined' ? window : globalThis);
