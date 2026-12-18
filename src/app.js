@@ -385,7 +385,7 @@
     const q = (s) => '"' + String(s).replace(/"/g, '""') + '"';
     const rows = [['Tipo', 'Dato original', 'Sustituto ficticio', 'Apariciones', 'Sustituido']];
     for (const e of state.entities) rows.push([A.CAT_LABEL[e.type] || e.type, e.text, e.replacement, e.count || 0, e.enabled ? 'Sí' : 'No']);
-    const csv = '﻿' + rows.map((r) => r.map(q).join(';')).join('\r\n');
+    const csv = '\ufeff' + rows.map((r) => r.map(q).join(';')).join('\r\n');
     save(new Blob([csv], { type: 'text/csv;charset=utf-8' }), `${baseName()}_CORRESPONDENCIAS_CONFIDENCIAL.csv`);
   });
 

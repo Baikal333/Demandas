@@ -4,9 +4,9 @@
   --text: #1c2330;
   --muted: #5d6778;
   --line: #dde1e8;
-  --accent: #1f5fbf;
+  --accent: #af082c;
   --accent-ink: #ffffff;
-  --accent-soft: #e7effb;
+  --accent-soft: #fbe8ec;
   --ok: #1d7a46;
   --warn-bg: #fff6e0;
   --warn-line: #e9c66b;
@@ -20,14 +20,14 @@
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
     --bg: #12151b; --card: #1b2029; --text: #e6e9ef; --muted: #9aa3b2; --line: #2d3442;
-    --accent: #6fa3f5; --accent-ink: #0d1420; --accent-soft: #1f2b40; --ok: #5cc68b;
+    --accent: #f2768f; --accent-ink: #1a0b0f; --accent-soft: #3a1c24; --ok: #5cc68b;
     --warn-bg: #2f2814; --warn-line: #6b5a24; --err-bg: #3a1d1d; --err-line: #7a3a3a;
     --mark-old: #4a2626; --mark-new: #1f3d2b; color-scheme: dark;
   }
 }
 :root[data-theme="dark"] {
   --bg: #12151b; --card: #1b2029; --text: #e6e9ef; --muted: #9aa3b2; --line: #2d3442;
-  --accent: #6fa3f5; --accent-ink: #0d1420; --accent-soft: #1f2b40; --ok: #5cc68b;
+  --accent: #f2768f; --accent-ink: #1a0b0f; --accent-soft: #3a1c24; --ok: #5cc68b;
   --warn-bg: #2f2814; --warn-line: #6b5a24; --err-bg: #3a1d1d; --err-line: #7a3a3a;
   --mark-old: #4a2626; --mark-new: #1f3d2b; color-scheme: dark;
 }
@@ -48,7 +48,10 @@ code { font-size: 0.92em; background: var(--accent-soft); padding: 1px 4px; bord
 
 .top { background: var(--card); border-bottom: 1px solid var(--line); margin-bottom: 20px; }
 .top-inner { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding-top: 14px; padding-bottom: 14px; flex-wrap: wrap; }
-.brand { display: flex; align-items: center; gap: 12px; color: var(--accent); }
+.brand { display: flex; align-items: center; gap: 14px; color: var(--accent); }
+.logo-tile { display: inline-grid; place-items: center; width: 64px; height: 64px; flex: none; background: #fff; border-radius: 10px; border: 1px solid var(--line); }
+.logo-tile img { display: block; width: 52px; height: auto; }
+.firm { margin: 0 0 2px; font-size: 13px; font-weight: 800; letter-spacing: .12em; color: var(--accent); }
 .brand h1 { color: var(--text); }
 .sub { margin: 2px 0 0; color: var(--muted); font-size: 13px; }
 .local-badge { display: inline-flex; align-items: center; gap: 6px; padding: 6px 12px; border-radius: 999px; background: var(--accent-soft); color: var(--ok); font-weight: 600; font-size: 13px; }

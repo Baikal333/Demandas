@@ -142,7 +142,7 @@
     direccion: regexFinder('direccion', new RegExp(
       `(?<![${L}])(?:C\\/|Calle|C\\.|Avda\\.?|Av\\.|Avenida|Pza\\.?|Plaza|Pl\\.|P[º°o]\\.?|Paseo|Camino|Cmno\\.|Ctra\\.?|Carretera|Ronda|Rda\\.|Travesía|Trav\\.|Urb\\.|Urbanización|Glorieta|Callejón|Rambla|Vía|Bulevar|Pasaje|Polígono|Pol\\.|Partida|Barrio|Lugar|Cuesta|Costanilla|Carrer|Rúa|Kalea)` +
       `\\s+(?:(?:de|del|de la|de los|de las|dels|d')\\s*)?[${UP}0-9][${L}0-9.'ºª\\-]*(?:\\s+(?:de|del|la|las|los|el|y|i|[${UP}0-9][${L}0-9.'ºª\\-]*)){0,7}` +
-      `(?:\\s*,?\\s*(?:(?:n[º°o.]?|núm\\.?|número)\\s*)?(?:\\d{1,4}(?![0-9])(?:[A-Za-z](?![A-Za-z]))?|s\\/n))?(?:(?:\\s*[,\\-]\\s*(?:\\d{1,2}(?![0-9])\\s*[º°ª]?\\s*(?:(?:izq(?:uierda)?|izda|dcha|der(?:echa)?|[A-Za-z]{1,2})\\.?(?![A-Za-z]))?|(?:bajo|bj|pral|ático|esc\\.?\\s*\\w+|portal\\s*\\w+|piso\\s*\\w+|puerta\\s*\\w+|planta\\s*\\w+|local\\s*\\w+)))*)?`,
+      `(?:\\s*,?\\s*(?:(?:n[º°o.]?|núm\\.?|número)\\s*)?(?:\\d{1,4}(?![0-9])(?:[A-Za-z](?![A-Za-z]))?|s\\/n))?(?:(?:(?:\\s*[,\\-]\\s*|\\s+(?=\\d{1,2}\\s*[º°ª]))(?:\\d{1,2}(?![0-9])\\s*[º°ª]?(?:\\s*(?:izq(?:uierda)?|izda|dcha|der(?:echa)?|[A-Za-z]{1,2})\\.?(?![A-Za-z]))?|(?:bajo|bj|pral|ático|esc\\.?\\s*\\w+|portal\\s*\\w+|piso\\s*\\w+|puerta\\s*\\w+|planta\\s*\\w+|local\\s*\\w+)))*)?`,
       'g'), { valid: (v) => v.length > 6 && /\s/.test(v) }),
     nacimiento: regexFinder('nacimiento', /(?:nacid[oa]|naci[oó]|fecha de nacimiento|f\.\s?nac\.?|nacimiento)[^\d\n]{0,20}(\d{1,2}[\/.\-]\d{1,2}[\/.\-]\d{2,4}|\d{1,2}\s+de\s+[a-záéíóú]+\s+de\s+\d{4})/gi, { group: 1 }),
     fecha: regexFinder('fecha', /\b(?:\d{1,2}[\/.\-]\d{1,2}[\/.\-](?:19|20)\d{2}|\d{1,2}\s+de\s+(?:enero|febrero|marzo|abril|mayo|junio|julio|agosto|sept?iembre|octubre|noviembre|diciembre)\s+(?:de|del)\s+\d{4})\b/gi),
@@ -152,7 +152,7 @@
   // ---------------------------------------------- nombres de persona y empresa
   const CAP = `(?:[${UP}][${LOW}]+(?:[\\-'][${UP}]?[${LOW}]+)?|[${UP}]{2,}(?:[\\-'][${UP}]+)?|[${UP}]\\.)`;
   const SP = '[ \\t\\u00a0]+';
-  const NAME_SEQ = `${CAP}(?:${SP}(?:(?:de|del|de la|de las|de los|y|i)${SP})?${CAP}){0,5}`;
+  const NAME_SEQ = `${CAP}(?:${SP}(?:(?:de|del|de la|de las|de los|y|i|DE|DEL|DE LA|DE LAS|DE LOS|Y|I|De|Del)${SP})?${CAP}){0,5}`;
   const HONOR = `(?:D\\.ª|Dª|D\\.\\s?ª|Dña\\.?|Doña|DOÑA|Don|DON|D\\.|Sr\\.|Sra\\.|Srta\\.|SR\\.|SRA\\.|Señor|Señora|SEÑOR|SEÑORA|Excmo\\.\\s*Sr\\.|Excma\\.\\s*Sra\\.|Ilmo\\.\\s*Sr\\.|Ilma\\.\\s*Sra\\.)`;
   const FEMALE_HONOR = /^(D\.ª|Dª|D\. ?ª|Dña|Doña|DOÑA|Sra|SRA|Srta|Señora|SEÑORA|Excma|Ilma)/;
 

@@ -18,8 +18,8 @@ Expedientes
 |---|---|
 | Word `.docx`, Excel `.xlsx`, PowerPoint `.pptx` | Mismo formato, se conserva el diseño |
 | OpenDocument `.odt`, `.ods`, `.odp` | Mismo formato, se conserva el diseño |
-| PDF con texto | `.docx` con el texto (los PDF no se pueden reescribir conservando el diseño; los escaneados necesitan OCR antes) |
-| `.txt`, `.csv`, `.md`, `.json`, `.xml`, `.html`, `.srt`… | Mismo formato |
+| PDF con texto | `.docx` en español (Times New Roman 12, justificado) con los **párrafos reconstruidos**: une las líneas de cada párrafo, también entre páginas, deshace los guiones de partición, integra superíndices («3º 2ª»), quita los números de página y corrige acentos separados y ligaduras. Los PDF escaneados necesitan OCR antes |
+| `.txt`, `.csv`, `.md`, `.json`, `.xml`, `.html`, `.srt`… | Mismo formato **y misma codificación** (UTF-8, UTF-16 o Windows-1252 / Europa occidental), para que tildes y eñes se vean igual que en el original |
 
 Los `.doc`, `.xls`, `.rtf` antiguos hay que guardarlos antes como `.docx` / `.xlsx`.
 

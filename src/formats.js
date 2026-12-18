@@ -18,25 +18,67 @@
   // ------------------------------------------------------------- texto plano
   const TEXT_EXT = ['txt', 'csv', 'tsv', 'md', 'markdown', 'json', 'xml', 'html', 'htm', 'srt', 'vtt', 'log', 'yaml', 'yml', 'ini', 'tex', 'eml'];
 
+  // Codificaciones habituales en español/catalán: UTF-8 (con o sin BOM), UTF-16 y Windows-1252 (Europa occidental).
   function decodeText(buf) {
     const u8 = new Uint8Array(buf);
+    if (u8[0] === 0xff && u8[1] === 0xfe) return { text: new TextDecoder('utf-16le').decode(u8.subarray(2)), encoding: 'utf-16le', bom: true, label: 'UTF-16' };
+    if (u8[0] === 0xfe && u8[1] === 0xff) return { text: new TextDecoder('utf-16be').decode(u8.subarray(2)), encoding: 'utf-16be', bom: true, label: 'UTF-16' };
+    // UTF-16 sin BOM: muchos bytes nulos alternos
+    const n = Math.min(u8.length, 4000);
+    let zEven = 0, zOdd = 0;
+    for (let i = 0; i < n; i++) if (!u8[i]) (i % 2 ? zOdd++ : zEven++);
+    if (n > 20 && zOdd > n * 0.3 && zEven < n * 0.05) return { text: new TextDecoder('utf-16le').decode(u8), encoding: 'utf-16le', bom: false, label: 'UTF-16' };
+    if (n > 20 && zEven > n * 0.3 && zOdd < n * 0.05) return { text: new TextDecoder('utf-16be').decode(u8), encoding: 'utf-16be', bom: false, label: 'UTF-16' };
     const bom = u8[0] === 0xef && u8[1] === 0xbb && u8[2] === 0xbf;
     try {
-      return { text: new TextDecoder('utf-8', { fatal: true }).decode(u8), bom, encoding: 'UTF-8' };
+      return { text: new TextDecoder('utf-8', { fatal: true }).decode(bom ? u8.subarray(3) : u8), encoding: 'utf-8', bom, label: 'UTF-8' };
     } catch {
-      return { text: new TextDecoder('windows-1252').decode(u8), bom: false, encoding: 'Windows-1252 (convertido a UTF-8)' };
+      return { text: new TextDecoder('windows-1252').decode(u8), encoding: 'windows-1252', bom: false, label: 'Europa occidental (Windows-1252 / ISO-8859-1)' };
     }
   }
 
+  // Para volver a guardar el archivo en su codificación original (así se ven bien las tildes y la ñ).
+  const CP1252_HIGH = '€\u0081‚ƒ„…†‡ˆ‰Š‹Œ\u008dŽ\u008f\u0090‘’“”•–—˜™š›œ\u009džŸ';
+  function encodeText(text, encoding, bom) {
+    if (encoding === 'utf-16le' || encoding === 'utf-16be') {
+      const le = encoding === 'utf-16le';
+      const out = new Uint8Array((bom ? 2 : 0) + text.length * 2);
+      let o = 0;
+      if (bom) { out[o++] = le ? 0xff : 0xfe; out[o++] = le ? 0xfe : 0xff; }
+      for (let i = 0; i < text.length; i++) {
+        const c = text.charCodeAt(i);
+        out[o++] = le ? c & 0xff : c >> 8;
+        out[o++] = le ? c >> 8 : c & 0xff;
+      }
+      return out;
+    }
+    if (encoding === 'windows-1252') {
+      const out = [];
+      for (const ch of text) {
+        const c = ch.codePointAt(0);
+        const k = CP1252_HIGH.indexOf(ch);
+        if (k >= 0) out.push(0x80 + k);
+        else if (c < 0x100) out.push(c);
+        else { const b = ch.normalize('NFD').charCodeAt(0); out.push(b < 0x100 ? b : 0x3f); }
+      }
+      return new Uint8Array(out);
+    }
+    const body = enc.encode(text);
+    if (!bom) return body;
+    const out = new Uint8Array(body.length + 3);
+    out.set([0xef, 0xbb, 0xbf]); out.set(body, 3);
+    return out;
+  }
+
   async function loadText(file, ext) {
-    const { text, bom, encoding } = decodeText(await file.arrayBuffer());
+    const { text, bom, encoding, label } = decodeText(await file.arrayBuffer());
     return {
-      kind: 'texto', label: `Texto (${ext.toUpperCase()}, ${encoding})`, name: file.name, text, warnings: [],
+      kind: 'texto', label: `Texto (${ext.toUpperCase()}, codificación ${label})`, name: file.name, text, warnings: [],
       async build(entities) {
         const out = A.replaceText(text, entities);
-        return { blob: new Blob([bom ? '\ufeff' : '', out], { type: file.type || 'text/plain;charset=utf-8' }), ext };
+        return { blob: new Blob([encodeText(out, encoding, bom)], { type: (file.type || 'text/plain') + ';charset=' + encoding }), ext };
       },
-      verify: (blob, entities, vopts) => verifyText(text, blob, entities, vopts),
+      verify: (blob, entities, vopts) => verifyText(text, blob, entities, vopts, { encoding }),
     };
   }
 
@@ -303,6 +345,97 @@
   function decodeURIComponentSafe(s) { try { return decodeURIComponent(s); } catch { return s; } }
 
   // ------------------------------------------------------------------- PDF
+  /*
+   * Reconstrucción del texto de un PDF. Un PDF no guarda párrafos sino trozos de texto
+   * posicionados; aquí se reagrupan en líneas (tolerando superíndices como «3º» o «2ª»),
+   * se insertan los espacios según la separación real, se unen las líneas de cada párrafo
+   * (deshaciendo los guiones de partición) y se normalizan acentos y ligaduras.
+   */
+  const LIGATURES = { 'ﬀ': 'ff', 'ﬁ': 'fi', 'ﬂ': 'fl', 'ﬃ': 'ffi', 'ﬄ': 'ffl', 'ﬅ': 'st', 'ﬆ': 'st' };
+  const SPACING_ACCENTS = { '´': '\u0301', '`': '\u0300', '¨': '\u0308', '˜': '\u0303', 'ˆ': '\u0302', '^': '\u0302' };
+  function normalizePdfText(s) {
+    s = s.replace(/[ﬀ-ﬆ]/g, (c) => LIGATURES[c] || c).replace(/\u00ad/g, '');
+    // Acentos sueltos (p. ej. «Mart´ınez», «n˜», «a´») → letra acentuada
+    s = s.replace(/([´`¨˜ˆ^])\s?([aeiouAEIOUnNıyY])/g, (_, a, l) => (l === 'ı' ? 'i' : l) + SPACING_ACCENTS[a]);
+    return s.replace(/ı/g, 'i').normalize('NFC');
+  }
+  const PAGE_NUMBER = /^\s*(?:[-–—]?\s*\d{1,4}\s*[-–—]?|p[áa]g(?:ina)?\.?\s*\d+(?:\s*(?:de|\/)\s*\d+)?|\d+\s*\/\s*\d+)\s*$/i;
+  const LIST_START = /^\s*(?:(?:PRIMER[OA]|SEGUND[OA]|TERCER[OA]|CUART[OA]|QUINT[OA]|SEXT[OA]|S[ÉE]PTIM[OA]|OCTAV[OA]|NOVEN[OA]|D[ÉE]CIM[OA]|[ÚU]NIC[OA]|OTROS[ÍI])\b|\d{1,3}[.)º°]\s|[a-z]\)\s|[IVXLC]+\.\s|[-•·▪–]\s)/;
+  const median = (arr) => { const a = [...arr].sort((x, y) => x - y); return a.length ? a[a.length >> 1] : 0; };
+
+  function pageToParagraphs(items) {
+    // 1) Trozos con geometría
+    const chunks = [];
+    for (const it of items) {
+      if (!('str' in it) || !it.str || !it.transform) continue;
+      const [a, b, , d, x, y] = it.transform;
+      const size = Math.hypot(a, b) || Math.abs(d) || it.height || 10;
+      chunks.push({ str: it.str, x, y, w: it.width || 0, size });
+    }
+    if (!chunks.length) return [];
+    // 2) Líneas: se agrupan por línea base con tolerancia proporcional al tamaño de letra
+    const lines = [];
+    for (const c of chunks) {
+      if (!c.str.trim() && !lines.length) continue;
+      let line = null;
+      for (let i = lines.length - 1; i >= Math.max(0, lines.length - 3); i--) {
+        const L0 = lines[i];
+        if (Math.abs(c.y - L0.y) <= 0.55 * Math.max(L0.size, c.size)) { line = L0; break; }
+      }
+      if (!line) { line = { y: c.y, size: c.size, chunks: [] }; lines.push(line); }
+      line.chunks.push(c);
+      if (c.size > line.size && c.str.trim()) { line.size = c.size; line.y = c.y; }
+    }
+    for (const L0 of lines) {
+      L0.chunks.sort((p, q) => p.x - q.x);
+      let s = '', end = null;
+      for (const c of L0.chunks) {
+        if (end !== null) {
+          const gap = c.x - end;
+          if (gap > 0.18 * L0.size && !/\s$/.test(s) && !/^\s/.test(c.str)) s += ' ';
+        }
+        s += c.str;
+        end = Math.max(end ?? -Infinity, c.x + c.w);
+      }
+      L0.text = normalizePdfText(s).replace(/\s+/g, ' ').trim();
+      L0.left = L0.chunks[0].x;
+      L0.right = end;
+    }
+    const real = lines.filter((L0) => L0.text && !PAGE_NUMBER.test(L0.text));
+    if (!real.length) return [];
+    // 3) Párrafos: se unen líneas consecutivas del mismo bloque
+    const minLeft = Math.min(...real.map((L0) => L0.left));
+    const maxRight = Math.max(...real.map((L0) => L0.right));
+    const width = Math.max(1, maxRight - minLeft);
+    const gaps = [];
+    for (let i = 1; i < real.length; i++) { const g = real[i - 1].y - real[i].y; if (g > 0) gaps.push(g / real[i].size); }
+    const normalGap = median(gaps) || 1.2;
+    const isCentered = (L0) => L0.right - L0.left < 0.8 * width && Math.abs((L0.left - minLeft) - (maxRight - L0.right)) < 0.06 * width && L0.left - minLeft > 0.05 * width;
+    const paras = [];
+    let cur = null;
+    for (let i = 0; i < real.length; i++) {
+      const L0 = real[i];
+      const prev = real[i - 1];
+      let join = false;
+      if (cur && prev) {
+        const gap = (prev.y - L0.y) / L0.size;
+        const sameBlock = gap > 0 && gap < normalGap * 1.45 && Math.abs(prev.size - L0.size) < 0.15 * L0.size;
+        const prevFull = prev.right >= maxRight - 0.12 * width;
+        const nextLower = /^[a-záéíóúüñç(«"“]/.test(L0.text);
+        const endsSentence = /[.:;!?»”)]$/.test(prev.text);
+        join = sameBlock && !cur.center && !isCentered(L0) && (prevFull || nextLower || !endsSentence) && !(LIST_START.test(L0.text) && endsSentence);
+      }
+      if (join) {
+        if (/[A-Za-zÁÉÍÓÚÑáéíóúñ]-$/.test(cur.text) && /^[a-záéíóúüñ]/.test(L0.text)) cur.text = cur.text.slice(0, -1) + L0.text;
+        else cur.text += ' ' + L0.text;
+      } else {
+        cur = { text: L0.text, center: isCentered(L0) };
+        paras.push(cur);
+      }
+    }
+    return paras;
+  }
+
   async function loadPdf(file) {
     const pdfjs = global.pdfjsLib;
     if (!pdfjs) throw new Error('El lector de PDF no está disponible en esta copia de la aplicación.');
@@ -314,39 +447,35 @@
       if (err && err.name === 'PasswordException') throw new Error('El PDF está protegido con contraseña. Quite la protección antes de anonimizarlo.');
       throw err;
     }
-    const pages = [];
+    // Párrafos de todas las páginas; un párrafo que continúa en la página siguiente se une.
+    const paras = [];
     for (let i = 1; i <= pdf.numPages; i++) {
       const page = await pdf.getPage(i);
       const tc = await page.getTextContent();
-      let line = '', lines = [], lastY = null;
-      for (const it of tc.items) {
-        if (!('str' in it)) continue;
-        const y = it.transform ? Math.round(it.transform[5]) : null;
-        if (lastY !== null && y !== null && Math.abs(y - lastY) > 2 && line) { lines.push(line); line = ''; }
-        line += it.str;
-        if (it.hasEOL) { lines.push(line); line = ''; }
-        lastY = y;
+      const pp = pageToParagraphs(tc.items);
+      if (!pp.length) continue;
+      const last = paras[paras.length - 1];
+      if (last && !last.center && !/[.:;!?»”)]$/.test(last.text) && /^[a-záéíóúüñç]/.test(pp[0].text) && !pp[0].center) {
+        last.text += (/-$/.test(last.text) ? '' : ' ') + pp.shift().text;
+        if (/[a-záéíóúñ]-[a-záéíóúñ]/.test(last.text)) last.text = last.text.replace(/([a-záéíóúñ])-([a-záéíóúñ]+)$/, '$1$2');
       }
-      if (line) lines.push(line);
-      pages.push(lines.map((l) => l.replace(/\s+$/, '')));
+      if (paras.length && pp.length) pp[0].pageBreak = true;
+      paras.push(...pp);
     }
-    const text = pages.map((p) => p.join('\n')).join('\n\n');
-    const warnings = ['Los PDF no se pueden reescribir conservando el diseño: se genera un documento Word (DOCX) con el texto anonimizado, página a página. Revise el resultado.'];
+    const text = paras.map((p) => p.text).join('\n');
     if (!text.replace(/\s/g, '').length) throw new Error('El PDF no contiene texto seleccionable (probablemente es un escaneo). Pase antes un OCR al documento.');
+    const warnings = ['Los PDF no se pueden reescribir conservando el diseño: se genera un documento Word (DOCX, en español) con el texto anonimizado, reconstruyendo los párrafos. Revise el resultado.'];
+    const odd = (text.match(/[\uE000-\uF8FF\uFFFD\u0000-\u0008\u000B\u000C\u000E-\u001F]/g) || []).length;
+    if (odd > Math.max(5, text.length * 0.01)) warnings.push(`Parte del texto del PDF no se puede leer correctamente (${odd} caracteres ilegibles): el PDF usa fuentes sin tabla de caracteres. Si el resultado tiene símbolos extraños, genere el PDF de nuevo desde el documento original o pásele un OCR.`);
     const meta = await pdf.getMetadata().catch(() => null);
     if (meta?.info?.Author) warnings.push('Los metadatos del PDF original (autor, etc.) no se trasladan al documento generado.');
     return {
-      kind: 'pdf', label: `PDF (${pdf.numPages} pág.) → se exporta como DOCX`, name: file.name, text, warnings,
+      kind: 'pdf', label: `PDF (${pdf.numPages} pág., ${paras.length} párrafos) → se exporta como DOCX`, name: file.name, text, warnings,
       async build(entities) {
-        const paras = [];
-        pages.forEach((p, i) => {
-          if (i) paras.push({ pageBreak: true });
-          for (const l of p) paras.push({ text: A.replaceText(l, entities) });
-        });
-        return { blob: await makeDocx(paras), ext: 'docx' };
+        return { blob: await makeDocx(paras.map((p) => ({ ...p, text: A.replaceText(p.text, entities) }))), ext: 'docx' };
       },
       async verify(blob, entities, vopts = {}) {
-        const orig = pages.flat().filter((l) => l.trim()).map((t) => ({ part: 'texto del PDF', text: t }));
+        const orig = paras.map((p) => ({ part: 'texto del PDF', text: p.text }));
         return verifyGenerated(orig, blob, entities, vopts);
       },
     };
@@ -354,15 +483,23 @@
 
   function xmlEsc(s) { return s.replace(/[<>&"]/g, (c) => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', '"': '&quot;' }[c])); }
 
+  /** Documento Word mínimo pero correcto: idioma español, Times New Roman 12, párrafos justificados. */
   async function makeDocx(paras) {
-    const body = paras.map((p) => p.pageBreak
-      ? '<w:p><w:r><w:br w:type="page"/></w:r></w:p>'
-      : `<w:p><w:r><w:t xml:space="preserve">${xmlEsc(p.text)}</w:t></w:r></w:p>`).join('');
+    const W = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"';
+    const body = paras.map((p) => {
+      if (p.pageBreak && p.text === undefined) return '<w:p><w:r><w:br w:type="page"/></w:r></w:p>';
+      const ppr = `<w:pPr>${p.pageBreak ? '<w:pageBreakBefore/>' : ''}<w:jc w:val="${p.center ? 'center' : 'both'}"/></w:pPr>`;
+      return `<w:p>${ppr}<w:r><w:t xml:space="preserve">${xmlEsc(p.text)}</w:t></w:r></w:p>`;
+    }).join('');
+    const xml = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>';
     const files = {
-      '[Content_Types].xml': '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/><Override PartName="/docProps/core.xml" ContentType="application/vnd.openxmlformats-package.core-properties+xml"/></Types>',
-      '_rels/.rels': '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties" Target="docProps/core.xml"/></Relationships>',
-      'docProps/core.xml': `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties" xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:creator>${FAKE_AUTHOR}</dc:creator><cp:lastModifiedBy>${FAKE_AUTHOR}</cp:lastModifiedBy><dc:title>Documento anonimizado</dc:title></cp:coreProperties>`,
-      'word/document.xml': `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>${body}<w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1417" w:right="1701" w:bottom="1417" w:left="1701" w:header="708" w:footer="708" w:gutter="0"/></w:sectPr></w:body></w:document>`,
+      '[Content_Types].xml': `${xml}<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/><Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/><Override PartName="/word/settings.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.settings+xml"/><Override PartName="/docProps/core.xml" ContentType="application/vnd.openxmlformats-package.core-properties+xml"/></Types>`,
+      '_rels/.rels': `${xml}<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties" Target="docProps/core.xml"/></Relationships>`,
+      'word/_rels/document.xml.rels': `${xml}<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/settings" Target="settings.xml"/></Relationships>`,
+      'word/styles.xml': `${xml}<w:styles ${W}><w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii="Times New Roman" w:hAnsi="Times New Roman" w:eastAsia="Times New Roman" w:cs="Times New Roman"/><w:sz w:val="24"/><w:szCs w:val="24"/><w:lang w:val="es-ES" w:eastAsia="es-ES" w:bidi="ar-SA"/></w:rPr></w:rPrDefault><w:pPrDefault><w:pPr><w:spacing w:after="160" w:line="300" w:lineRule="auto"/></w:pPr></w:pPrDefault></w:docDefaults><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/><w:qFormat/></w:style></w:styles>`,
+      'word/settings.xml': `${xml}<w:settings ${W}><w:defaultTabStop w:val="708"/><w:characterSpacingControl w:val="doNotCompress"/><w:themeFontLang w:val="es-ES"/></w:settings>`,
+      'docProps/core.xml': `${xml}<cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties" xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:creator>${FAKE_AUTHOR}</dc:creator><cp:lastModifiedBy>${FAKE_AUTHOR}</cp:lastModifiedBy><dc:title>Documento anonimizado</dc:title><dc:language>es-ES</dc:language></cp:coreProperties>`,
+      'word/document.xml': `${xml}<w:document ${W}><w:body>${body}<w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1417" w:right="1701" w:bottom="1417" w:left="1701" w:header="708" w:footer="708" w:gutter="0"/></w:sectPr></w:body></w:document>`,
     };
     return writeZip(Object.entries(files).map(([name, s]) => ({ name, method: 8, data: enc.encode(s) })));
   }
@@ -571,9 +708,9 @@
     return report;
   }
 
-  async function verifyText(origText, blob, entities, vopts) {
+  async function verifyText(origText, blob, entities, vopts, o = {}) {
     const report = newReport();
-    const out = (await blob.text()).replace(/^﻿/, '');
+    const out = o.encoding ? decodeText(await blob.arrayBuffer()).text : (await blob.text()).replace(/^\ufeff/, '');
     compareUnits(origText.split('\n').map((t) => ({ part: 'texto', text: t })), out.split('\n').map((t) => ({ part: 'texto', text: t })), entities, report);
     residualScan([{ name: 'texto', lines: out.split('\n') }], entities, vopts, report);
     return report;
@@ -601,5 +738,5 @@
     };
   }
 
-  global.Formatos = { loadDocument, textDocument, SUPPORTED, makeDocx, checkUnit };
+  global.Formatos = { loadDocument, textDocument, SUPPORTED, makeDocx, checkUnit, normalizePdfText, pageToParagraphs, decodeText, encodeText };
 })(typeof window !== 'undefined' ? window : globalThis);
